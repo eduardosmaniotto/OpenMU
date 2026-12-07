@@ -29,6 +29,12 @@ public class TradeAcceptAction : BaseTradeAction
             return;
         }
 
+        if (accept && ((tradeAccepter is Player { IsInteractionBlocked: true })
+            || (tradePartner is Player { IsInteractionBlocked: true })))
+        {
+            accept = false;
+        }
+
         if (accept && (HasOpenStore(tradeAccepter) || HasOpenStore(tradePartner)))
         {
             // The store may have been opened after the trade was requested.

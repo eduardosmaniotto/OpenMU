@@ -405,14 +405,13 @@ public class CastleSiegePlugIn : IPeriodicTaskPlugIn, IObjectAddedToMapPlugIn, I
 
             try
             {
-                if (context.GetRespawnGate(context.GetPlayerJoinSide(player)) is { } gate)
+                if (context.GetRespawnGate(context.GetPlayerJoinSide(player)) is { } gate
+                    && await player.RespawnAtAsync(gate).ConfigureAwait(false))
                 {
-                    await player.RespawnAtAsync(gate).ConfigureAwait(false);
+                    continue;
                 }
-                else
-                {
-                    await player.WarpToSafezoneAsync().ConfigureAwait(false);
-                }
+
+                await player.WarpToSafezoneAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {

@@ -20,6 +20,12 @@ public class TradeRequestAction
     /// <returns>The success of sending the request to the <paramref name="partner"/>.</returns>
     public async ValueTask<bool> RequestTradeAsync(ITrader player, ITrader partner)
     {
+        if ((player is Player { IsInteractionBlocked: true })
+            || (partner is Player { IsInteractionBlocked: true }))
+        {
+            return false;
+        }
+
         if (player.TradeSession is not null || partner.TradeSession is not null)
         {
             player.Logger.LogWarning("The player or the requested player is already in a trade.");

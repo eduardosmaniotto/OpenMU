@@ -74,6 +74,8 @@ public class PartyRequestAction
         {
             context.Allowed &= player.IsAlive
                 && toRequest.IsAlive
+                && !player.IsInteractionBlocked
+                && !toRequest.IsInteractionBlocked
                 && !ReferenceEquals(player, toRequest)
                 && toRequest.Party is null
                 && toRequest.LastPartyRequester is null;

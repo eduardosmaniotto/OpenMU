@@ -35,6 +35,20 @@ internal sealed class PlayerVitals
     }
 
     /// <summary>
+    /// Gets a value indicating whether a lethal hit or kill already owns the current life.
+    /// </summary>
+    public bool IsDeathOwned
+    {
+        get
+        {
+            lock (this._gate)
+            {
+                return this._deathOwned;
+            }
+        }
+    }
+
+    /// <summary>
     /// Applies a hit: the health toll is paid first, then the shield absorbs its part and the rest
     /// reaches the health.
     /// </summary>
@@ -188,6 +202,30 @@ internal sealed class PlayerVitals
             this._deathOwned = false;
             this.SetCurrentValuesToMaximums();
         });
+
+    /// <summary>
+    /// Starts the next life with full current values, but only if no lethal hit claimed the current
+    /// life in the meantime. Checking and reviving happens under the same lock, so a hit can't land
+    /// between the check and the reset and get erased.
+    /// </summary>
+    /// <param name="changes">The attributes which changed while the vitals lock was held.</param>
+    /// <returns><c>true</c> if the life was revived; <c>false</c> if a lethal hit already owns it.</returns>
+    public bool TryReviveIfNotDeathOwned(out IReadOnlyList<IAttribute> changes)
+    {
+        var (revived, changed) = this.ExecuteDeferred(() =>
+        {
+            if (this._deathOwned)
+            {
+                return false;
+            }
+
+            this.SetCurrentValuesToMaximums();
+            return true;
+        });
+
+        changes = changed;
+        return revived;
+    }
 
     private static AttributeDefinition MaximumOf(AttributeDefinition currentAttribute)
     {

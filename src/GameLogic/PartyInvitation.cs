@@ -10,7 +10,7 @@ using System.Threading;
 /// Identifies a single pending party invitation so that delayed auto-accept checks or
 /// continuations from an earlier invitation cannot act on a newer invitation from the same requester.
 /// </summary>
-internal sealed class PartyInvitation
+internal sealed class PartyInvitation : IInteractionParticipant
 {
     private int _ended;
 
@@ -57,7 +57,20 @@ internal sealed class PartyInvitation
     /// <returns><c>true</c> if this call ended the invitation; <c>false</c> if it had already ended.</returns>
     public bool TryEnd()
     {
-        return Interlocked.Exchange(ref this._ended, 1) == 0;
+        if (Interlocked.Exchange(ref this._ended, 1) != 0)
+        {
+            return false;
+        }
+
+        this.Recipient.UnregisterInteractionParticipant(this);
+        this.Requester.UnregisterInteractionParticipant(this);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public ValueTask OnInteractionInterruptedAsync(InteractionInterruption reason)
+    {
+        return this.ClearIfCurrentAsync();
     }
 
     /// <summary>

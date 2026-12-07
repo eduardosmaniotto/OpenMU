@@ -18,7 +18,7 @@ using MUnique.OpenMU.Persistence;
 /// which already ended refuses every later caller. That way a stale continuation can neither move the items of
 /// a successor trade nor announce an end which never happened.
 /// </remarks>
-public sealed class TradeSession
+public sealed class TradeSession : IInteractionParticipant
 {
     private readonly HashSet<ITrader> _backedUpParticipants = new();
     private int _ended;
@@ -55,6 +55,16 @@ public sealed class TradeSession
         var session = new TradeSession(a, b);
         a.TradeSession = session;
         b.TradeSession = session;
+        if (a is Player playerA)
+        {
+            playerA.RegisterInteractionParticipant(session);
+        }
+
+        if (b is Player playerB)
+        {
+            playerB.RegisterInteractionParticipant(session);
+        }
+
         return session;
     }
 
@@ -130,6 +140,13 @@ public sealed class TradeSession
                 secondScope.Allowed = false;
                 cancelRequired = true;
             }
+            else if ((first is Player { IsInteractionBlocked: true })
+                || (second is Player { IsInteractionBlocked: true }))
+            {
+                firstScope.Allowed = false;
+                secondScope.Allowed = false;
+                cancelRequired = true;
+            }
             else if (!IsConfirmed(first) || !IsConfirmed(second) || !this.TryEnd())
             {
                 // Either a confirmation was taken back after the caller checked it (trade stays open),
@@ -162,6 +179,16 @@ public sealed class TradeSession
         }
 
         return result;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask OnInteractionInterruptedAsync(InteractionInterruption reason)
+    {
+        if (await this.TryCancelAsync().ConfigureAwait(false))
+        {
+            await this.A.InvokeViewPlugInAsync<ITradeFinishedPlugIn>(p => p.TradeFinishedAsync(TradeResult.Cancelled)).ConfigureAwait(false);
+            await this.B.InvokeViewPlugInAsync<ITradeFinishedPlugIn>(p => p.TradeFinishedAsync(TradeResult.Cancelled)).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -327,7 +354,22 @@ public sealed class TradeSession
 
     private bool TryEnd()
     {
-        return Interlocked.CompareExchange(ref this._ended, 1, 0) == 0;
+        if (Interlocked.CompareExchange(ref this._ended, 1, 0) != 0)
+        {
+            return false;
+        }
+
+        if (this.A is Player playerA)
+        {
+            playerA.UnregisterInteractionParticipant(this);
+        }
+
+        if (this.B is Player playerB)
+        {
+            playerB.UnregisterInteractionParticipant(this);
+        }
+
+        return true;
     }
 
     private (ITrader First, ITrader Second) OrderedParticipants()

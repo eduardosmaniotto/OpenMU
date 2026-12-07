@@ -185,42 +185,8 @@ internal sealed class PlayerMapTransitions
     /// Respawns the player at the specified gate.
     /// </summary>
     /// <param name="gate">The gate at which the player should be respawned.</param>
-    public async ValueTask RespawnAtAsync(ExitGate gate)
-    {
-        var player = this._player;
-        var isRespawnOnSameMap = object.Equals(player.CurrentMap?.Definition, gate.Map);
-
-        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap).ConfigureAwait(false))
-        {
-            return;
-        }
-
-        player.ThrowNotInitializedProperty(player.SelectedCharacter is null, nameof(player.SelectedCharacter));
-        player.SelectedCharacter.ThrowNotInitializedProperty(player.SelectedCharacter.CurrentMap is null, nameof(player.SelectedCharacter.CurrentMap));
-        await this.PlaceAtGateAsync(gate).ConfigureAwait(false);
-        player.ClearRespawnAfterDeathToken();
-
-        if (player.ViewPlugIns.GetPlugIn<IRespawnAfterDeathPlugIn>() is { } respawnPlugIn)
-        {
-            // Older clients use a separate packet for the respawn, while newer don't.
-            // It requires a slightly different logic.
-            player.CurrentMap = await this.GetMapToEnterAsync(player.SelectedCharacter!.CurrentMap!).ConfigureAwait(false) ?? throw new InvalidOperationException("Current map not found.");
-            await respawnPlugIn.RespawnAsync().ConfigureAwait(false);
-            await player.PlayerState.TryAdvanceToAsync(GameLogic.PlayerState.EnteredWorld).ConfigureAwait(false);
-            player.IsAlive = true;
-            await player.CurrentMap!.AddAsync(player).ConfigureAwait(false);
-        }
-        else
-        {
-            player.CurrentMap = null; // Will be set again, when the client acknowledged the map change by F3 12 packet.
-            await player.PlayerState.TryAdvanceToAsync(GameLogic.PlayerState.ChangingMap).ConfigureAwait(false);
-            await player.InvokeViewPlugInAsync<IMapChangePlugIn>(p => p.MapChangeAsync()).ConfigureAwait(false);
-
-            // after this, the Client will send us a F3 12 packet, to tell us it loaded
-            // the map and is ready to receive the new meet player/monster etc.
-            // Then ClientReadyAfterMapChange is called.
-        }
-    }
+    /// <returns><c>true</c> if the player was placed at the gate; otherwise, <c>false</c>.</returns>
+    public ValueTask<bool> RespawnAtAsync(ExitGate gate) => this.RespawnWithPreparationAsync(gate, ForcedPlacementPlan.Plain);
 
     /// <summary>
     /// Signals that the game client of the player is ready after a map change (data has been loaded etc.).
@@ -260,8 +226,10 @@ internal sealed class PlayerMapTransitions
             return;
         }
 
-        await player.PlayerState.TryAdvanceToAsync(GameLogic.PlayerState.EnteredWorld).ConfigureAwait(false);
-        player.IsAlive = true;
+        if (!await player.EnterWorldAfterMapChangeAsync().ConfigureAwait(false))
+        {
+            return;
+        }
 
         if (player.CurrentMiniGame?.GetEntrySpawnPosition(player) is { } spawnPosition)
         {
@@ -278,6 +246,7 @@ internal sealed class PlayerMapTransitions
         }
 
         await this._summon.AddToMapAsync(player.CurrentMap).ConfigureAwait(false);
+        await player.CompleteMapChangeDeathAsync().ConfigureAwait(false);
     }
 
     /// <summary>
@@ -336,6 +305,71 @@ internal sealed class PlayerMapTransitions
     }
 
     /// <summary>
+    /// Claims placement before committing owned death restoration or a live duel-partner reset.
+    /// </summary>
+    /// <param name="gate">The destination gate.</param>
+    /// <param name="plan">The placement plan with the callbacks which belong to this placement.</param>
+    /// <returns><c>true</c> if the player was placed at the gate; otherwise, <c>false</c>.</returns>
+    internal async ValueTask<bool> RespawnWithPreparationAsync(ExitGate gate, ForcedPlacementPlan plan)
+    {
+        var player = this._player;
+        if (player.SelectedCharacter is not { } character)
+        {
+            player.ThrowNotInitializedProperty(plan.ClearsRespawnToken, nameof(player.SelectedCharacter));
+            return false;
+        }
+
+        var attributes = player.Attributes;
+        bool IsActivePlacement() => !player.IsDisposed
+            && !player.IsDisposing
+            && ReferenceEquals(player.SelectedCharacter, character)
+            && ReferenceEquals(player.Attributes, attributes)
+            && (plan.IsCurrent?.Invoke() ?? true);
+
+        var placementPlan = plan.WithCurrent(IsActivePlacement);
+
+        if (!await player.PrepareForForcedPlacementAsync(placementPlan).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (!IsActivePlacement() || player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap)
+        {
+            return false;
+        }
+
+        if (plan.PublishPreparedAttributes is not null)
+        {
+            await plan.PublishPreparedAttributes().ConfigureAwait(false);
+            if (!IsActivePlacement())
+            {
+                return false;
+            }
+        }
+
+        var isRespawnOnSameMap = object.Equals(player.CurrentMap?.Definition, gate.Map);
+        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap).ConfigureAwait(false) || !IsActivePlacement())
+        {
+            return false;
+        }
+
+        character.ThrowNotInitializedProperty(character.CurrentMap is null, nameof(character.CurrentMap));
+        using (await player.PlayerState.LockAsync().ConfigureAwait(false))
+        {
+            if (player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap || !IsActivePlacement())
+            {
+                return false;
+            }
+
+            this.CommitGateCoordinates(gate, character);
+            plan.Complete?.Invoke();
+        }
+
+        await this.FinishGatePlacementAsync(gate, plan.ClearsRespawnToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
     /// Places the player (and its summon) at the specified gate.
     /// </summary>
     /// <param name="gate">The gate.</param>
@@ -347,15 +381,56 @@ internal sealed class PlayerMapTransitions
             return;
         }
 
+        this.CommitGateCoordinates(gate, character);
+        await this._movement.ResetMovementStateAsync().ConfigureAwait(false);
+        this._summon.PlaceAtGate(gate);
+    }
+
+    private void CommitGateCoordinates(ExitGate gate, Character character)
+    {
         var landingPoint = gate.GetRandomPoint();
         character.PositionX = landingPoint.X;
         character.PositionY = landingPoint.Y;
         character.CurrentMap = gate.Map;
-        player.Rotation = gate.Direction;
+        this._player.Rotation = gate.Direction;
+    }
 
+    private async ValueTask FinishGatePlacementAsync(ExitGate gate, bool clearsRespawnToken)
+    {
+        var player = this._player;
         await this._movement.ResetMovementStateAsync().ConfigureAwait(false);
-
         this._summon.PlaceAtGate(gate);
+        if (clearsRespawnToken)
+        {
+            player.ClearRespawnAfterDeathToken();
+        }
+
+        if (player.ViewPlugIns.GetPlugIn<IRespawnAfterDeathPlugIn>() is { } respawnPlugIn
+            && !player.Vitals.IsDeathOwned)
+        {
+            // Older clients use a separate packet for the respawn, while newer don't.
+            // It requires a slightly different logic.
+            player.CurrentMap = await this.GetMapToEnterAsync(player.SelectedCharacter!.CurrentMap!).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("Current map not found.");
+            await respawnPlugIn.RespawnAsync().ConfigureAwait(false);
+            if (await player.EnterWorldAfterMapChangeAsync().ConfigureAwait(false))
+            {
+                await player.CurrentMap!.AddAsync(player).ConfigureAwait(false);
+
+                // A lethal hit can be recorded while this path is placing the player. The new-client
+                // path processes it on the F3 12 acknowledgement, so do the same here.
+                await player.CompleteMapChangeDeathAsync().ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            player.CurrentMap = null; // Will be set again, when the client acknowledged the map change by F3 12 packet.
+            await player.InvokeViewPlugInAsync<IMapChangePlugIn>(p => p.MapChangeAsync()).ConfigureAwait(false);
+
+            // after this, the Client will send us a F3 12 packet, to tell us it loaded
+            // the map and is ready to receive the new meet player/monster etc.
+            // Then ClientReadyAfterMapChange is called.
+        }
     }
 
     /// <summary>

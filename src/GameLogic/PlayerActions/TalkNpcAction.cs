@@ -103,7 +103,7 @@ public class TalkNpcAction
         if (advancePlayerState)
         {
             await using var context = await player.PlayerState.TryBeginAdvanceToAsync(PlayerState.NpcDialogOpened).ConfigureAwait(false);
-            if (!context.Allowed || !player.IsAlive)
+            if (!context.Allowed || !player.IsAlive || player.IsInteractionBlocked)
             {
                 context.Allowed = false;
                 return (null, false);
@@ -115,7 +115,7 @@ public class TalkNpcAction
         // Older clients and Illusion Temple keep NPC responses in the entered world state.
         using (await player.PlayerState.LockAsync().ConfigureAwait(false))
         {
-            if (player.PlayerState.CurrentState != PlayerState.EnteredWorld || !player.IsAlive)
+            if (player.PlayerState.CurrentState != PlayerState.EnteredWorld || !player.IsAlive || player.IsInteractionBlocked)
             {
                 return (null, false);
             }

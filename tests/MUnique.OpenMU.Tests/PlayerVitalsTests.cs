@@ -306,5 +306,38 @@ public class PlayerVitalsTests
         });
     }
 
+    /// <summary>
+    /// A conditional revive starts the next life only while the current one is still alive; a lethal
+    /// hit which already owns the life is not erased.
+    /// </summary>
+    [Test]
+    public async Task TryReviveIfNotDeathOwnedDoesNotEraseALethalHitAsync()
+    {
+        await using var player = await PlayerTestHelper.CreatePlayerAsync().ConfigureAwait(false);
+        var attributes = player.Attributes!;
+        attributes[Stats.CurrentHealth] = 10;
+        attributes[Stats.CurrentShield] = 0;
+
+        var revived = player.Vitals.TryReviveIfNotDeathOwned(out var reviveChanges);
+        Assert.Multiple(() =>
+        {
+            Assert.That(revived, Is.True);
+            Assert.That(reviveChanges, Is.Not.Empty);
+            Assert.That(attributes[Stats.CurrentHealth], Is.EqualTo(attributes[Stats.MaximumHealth]));
+        });
+
+        attributes[Stats.CurrentHealth] = 10;
+        player.Vitals.TakeHit(new HitInfo(10, 0, DamageAttributes.Undefined), 0, false);
+        var revivedAfterHit = player.Vitals.TryReviveIfNotDeathOwned(out var changesAfterHit);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(revivedAfterHit, Is.False);
+            Assert.That(changesAfterHit, Is.Empty);
+            Assert.That(attributes[Stats.CurrentHealth], Is.Zero);
+            Assert.That(player.Vitals.IsDeathOwned, Is.True);
+        });
+    }
+
     private static HitInfo OneHealthDamage => new(1, 0, DamageAttributes.Undefined);
 }

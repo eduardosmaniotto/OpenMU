@@ -6,12 +6,13 @@ namespace MUnique.OpenMU.GameLogic;
 
 using System.Threading;
 using MUnique.OpenMU.GameLogic.NPC;
+using MUnique.OpenMU.GameLogic.PlayerActions;
 
 /// <summary>
 /// Identifies a single opened NPC dialog so that deferred UI output or completions
 /// from an earlier dialog cannot affect a closed, dead, or reopened dialog.
 /// </summary>
-public sealed class DialogSession
+public sealed class DialogSession : IInteractionParticipant
 {
     private int _ended;
 
@@ -95,7 +96,26 @@ public sealed class DialogSession
     /// <returns><c>true</c> if this call ended the session; <c>false</c> if it had already ended.</returns>
     public bool TryEnd()
     {
-        return Interlocked.Exchange(ref this._ended, 1) == 0;
+        if (Interlocked.Exchange(ref this._ended, 1) != 0)
+        {
+            return false;
+        }
+
+        this.Player.UnregisterInteractionParticipant(this);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask OnInteractionInterruptedAsync(InteractionInterruption reason)
+    {
+        if (this.Player.PlayerState.CurrentState == PlayerState.NpcDialogOpened)
+        {
+            await new CloseNpcDialogAction().CloseNpcDialogAsync(this.Player).ConfigureAwait(false);
+        }
+        else
+        {
+            await this.CompleteAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>
