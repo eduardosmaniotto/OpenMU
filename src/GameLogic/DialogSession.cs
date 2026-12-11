@@ -4,7 +4,6 @@
 
 namespace MUnique.OpenMU.GameLogic;
 
-using System.Threading;
 using MUnique.OpenMU.GameLogic.NPC;
 using MUnique.OpenMU.GameLogic.PlayerActions;
 
@@ -12,21 +11,19 @@ using MUnique.OpenMU.GameLogic.PlayerActions;
 /// Identifies a single opened NPC dialog so that deferred UI output or completions
 /// from an earlier dialog cannot affect a closed, dead, or reopened dialog.
 /// </summary>
-public sealed class DialogSession : IInteractionParticipant
+public sealed class DialogSession : InteractionSession, IInteractionParticipant
 {
-    private int _ended;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="DialogSession"/> class.
     /// </summary>
     /// <param name="player">The player who opened the dialog.</param>
     /// <param name="npc">The NPC whose dialog was opened.</param>
-    /// <param name="advancesPlayerState">Whether opening this dialog advanced the player state.</param>
-    internal DialogSession(Player player, NonPlayerCharacter npc, bool advancesPlayerState)
+    /// <param name="expectedState">The player state expected while the dialog is open.</param>
+    internal DialogSession(Player player, NonPlayerCharacter npc, State expectedState)
     {
         this.Player = player;
         this.Npc = npc;
-        this.AdvancesPlayerState = advancesPlayerState;
+        this.ExpectedState = expectedState;
     }
 
     /// <summary>
@@ -40,70 +37,24 @@ public sealed class DialogSession : IInteractionParticipant
     public NonPlayerCharacter Npc { get; }
 
     /// <summary>
-    /// Gets a value indicating whether opening this dialog advanced the player state
-    /// to <see cref="PlayerState.NpcDialogOpened"/>.
+    /// Gets the player state expected while this dialog is active.
     /// </summary>
-    public bool AdvancesPlayerState { get; }
-
-    /// <summary>
-    /// Gets a value indicating whether this dialog session has ended.
-    /// </summary>
-    public bool HasEnded => Volatile.Read(ref this._ended) != 0;
+    public State ExpectedState { get; }
 
     /// <summary>
     /// Gets a value indicating whether this session is still the player's current dialog.
     /// </summary>
-    public bool IsCurrent => !this.HasEnded
+    public override bool IsCurrent => !this.HasEnded
         && ReferenceEquals(this.Player.DialogSession, this)
         && ReferenceEquals(this.Player.OpenedNpc, this.Npc);
 
     /// <summary>
-    /// Gets the player state expected while this dialog is active.
-    /// </summary>
-    public State ExpectedState => this.AdvancesPlayerState ? PlayerState.NpcDialogOpened : PlayerState.EnteredWorld;
-
-    /// <summary>
-    /// Returns whether this session is still the active dialog for a living player in the expected state.
-    /// </summary>
-    /// <returns><c>true</c> if deferred dialog UI output may still be presented; otherwise, <c>false</c>.</returns>
-    public bool CanPresentOutput()
-    {
-        return this.IsCurrent
-            && this.Player.IsAlive
-            && this.Player.PlayerState.CurrentState == this.ExpectedState;
-    }
-
-    /// <summary>
-    /// Presents deferred UI output only if this session is still active for a living player
+    /// Gets a value indicating whether this session is still the active dialog for a living player
     /// in the expected state.
     /// </summary>
-    /// <param name="output">The UI output action to invoke.</param>
-    /// <returns><c>true</c> if the output was invoked; <c>false</c> if the session is no longer active.</returns>
-    public async ValueTask<bool> TryPresentAsync(Func<ValueTask> output)
-    {
-        if (!this.CanPresentOutput())
-        {
-            return false;
-        }
-
-        await output().ConfigureAwait(false);
-        return true;
-    }
-
-    /// <summary>
-    /// Marks this dialog session as ended.
-    /// </summary>
-    /// <returns><c>true</c> if this call ended the session; <c>false</c> if it had already ended.</returns>
-    public bool TryEnd()
-    {
-        if (Interlocked.Exchange(ref this._ended, 1) != 0)
-        {
-            return false;
-        }
-
-        this.Player.UnregisterInteractionParticipant(this);
-        return true;
-    }
+    public override bool CanPresentOutput => this.IsCurrent
+        && this.Player.IsAlive
+        && this.Player.PlayerState.CurrentState == this.ExpectedState;
 
     /// <inheritdoc />
     public async ValueTask OnInteractionInterruptedAsync(InteractionInterruption reason)
@@ -120,32 +71,50 @@ public sealed class DialogSession : IInteractionParticipant
 
     /// <summary>
     /// Completes this dialog if it is still the current one, returning the player to
-    /// <see cref="PlayerState.EnteredWorld"/> when appropriate.
+    /// <see cref="PlayerState.EnteredWorld"/> when appropriate. The opened NPC is always cleared.
     /// </summary>
-    /// <param name="clearNpc">Whether to clear <see cref="Player.OpenedNpc"/>.</param>
     /// <returns>A <see cref="ValueTask"/> representing the asynchronous operation.</returns>
-    public async ValueTask CompleteAsync(bool clearNpc = true)
+    public async ValueTask CompleteAsync()
     {
         await using var context = await this.Player.PlayerState.TryBeginAdvanceToAsync(PlayerState.EnteredWorld).ConfigureAwait(false);
         var state = this.Player.PlayerState.CurrentState;
         var isCurrent = this.IsCurrent
             && (state == PlayerState.NpcDialogOpened || state == PlayerState.EnteredWorld);
-
-        context.Allowed &= isCurrent && state == PlayerState.NpcDialogOpened;
         if (!isCurrent)
         {
+            // Never advance the state for a dialog which a newer one already replaced.
+            context.Allowed = false;
             return;
         }
 
+        // A non-advancing dialog keeps the player in EnteredWorld, so there is no state change to allow.
+        context.Allowed &= state == PlayerState.NpcDialogOpened;
+        this.End();
+    }
+
+    /// <summary>
+    /// Marks this dialog session as ended and unregisters it from the player's interactions.
+    /// </summary>
+    /// <returns><c>true</c> if this call ended the session; <c>false</c> if it had already ended.</returns>
+    internal override bool TryEnd()
+    {
+        if (!base.TryEnd())
+        {
+            return false;
+        }
+
+        this.Player.UnregisterInteractionParticipant(this);
+        return true;
+    }
+
+    private void End()
+    {
         this.TryEnd();
         if (ReferenceEquals(this.Player.DialogSession, this))
         {
             this.Player.DialogSession = null;
         }
 
-        if (clearNpc)
-        {
-            this.Player.OpenedNpc = null;
-        }
+        this.Player.OpenedNpc = null;
     }
 }

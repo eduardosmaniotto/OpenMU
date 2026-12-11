@@ -19,9 +19,10 @@ public class PartyResponseAction
     public async ValueTask HandleResponseAsync(Player player, bool accepted)
     {
         IPartyMember? partyRequester;
-        await using (var context = await player.PlayerState.TryBeginAdvanceToAsync(PlayerState.EnteredWorld).ConfigureAwait(false))
+        await using (var context = await player.PlayerState.TryBeginAdvanceToAsync(
+            PlayerState.EnteredWorld,
+            () => player.PlayerState.CurrentState == PlayerState.PartyRequest).ConfigureAwait(false))
         {
-            context.Allowed &= player.PlayerState.CurrentState == PlayerState.PartyRequest;
             if (!context.Allowed)
             {
                 if (player.PlayerState.CurrentState != PlayerState.PartyRequest)
@@ -51,6 +52,11 @@ public class PartyResponseAction
             return;
         }
 
+        if (!partyRequester.IsConnected || partyRequester is Player { IsAlive: false })
+        {
+            return;
+        }
+
         if (player.CurrentMiniGame?.Definition.AllowParty is false)
         {
             await player.ShowLocalizedBlueMessageAsync(nameof(PlayerMessage.PartyNotPossibleDuringEvent)).ConfigureAwait(false);
@@ -64,16 +70,22 @@ public class PartyResponseAction
             return;
         }
 
+        // The invitation was cleared above, so a newer request may have arrived while the check awaited.
+        // This response belongs to the old request and must not complete the new one.
+        if (player.PendingPartyInvitation is not null || player.LastPartyRequester is not null)
+        {
+            return;
+        }
+
         if (partyRequester.Party != null)
         {
-            // The Requester got a party already, so add him to his party
+            // The requester already has a party; add the accepting player to it.
             await partyRequester.Party.AddAsync(player).ConfigureAwait(false);
         }
         else
         {
-            var master = partyRequester;
             var party = player.GameContext.PartyManager.CreateParty();
-            await party.AddAsync(master).ConfigureAwait(false);
+            await party.AddAsync(partyRequester).ConfigureAwait(false);
             await party.AddAsync(player).ConfigureAwait(false);
         }
     }
