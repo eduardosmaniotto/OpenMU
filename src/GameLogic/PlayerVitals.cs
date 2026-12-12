@@ -62,7 +62,7 @@ internal sealed class PlayerVitals
     /// and the attributes which changed while the vitals lock was held.
     /// </returns>
     public (HitCommit Commit, IReadOnlyList<IAttribute> Changes) TakeHit(HitInfo hit, float healthToll, bool fullyRecoverHealthAfterHit)
-        => this.ExecuteDeferredWithResult(() =>
+        => this.ExecuteDeferredCore(() =>
         {
             if (this._deathOwned)
             {
@@ -88,7 +88,7 @@ internal sealed class PlayerVitals
     /// <param name="amount">The health which the player pays.</param>
     /// <returns>The commit, which tells whether the cost took the last health, and the attributes which changed while the vitals lock was held.</returns>
     public (HitCommit Commit, IReadOnlyList<IAttribute> Changes) TakeHealthToll(float amount)
-        => this.ExecuteDeferredWithResult(() =>
+        => this.ExecuteDeferredCore(() =>
         {
             if (this._deathOwned)
             {
@@ -245,7 +245,7 @@ internal sealed class PlayerVitals
     /// while the vitals lock was held.
     /// </returns>
     public (HitCommit Commit, IReadOnlyList<IAttribute> Changes) Kill()
-        => this.ExecuteDeferredWithResult(() =>
+        => this.ExecuteDeferredCore(() =>
         {
             if (this._deathOwned)
             {
@@ -290,7 +290,7 @@ internal sealed class PlayerVitals
     /// <returns><c>true</c> if the life was revived; <c>false</c> if a lethal hit already owns it.</returns>
     public bool TryReviveIfNotDeathOwned(out IReadOnlyList<IAttribute> changes)
     {
-        var (revived, changed) = this.ExecuteDeferredWithResult(() =>
+        var (revived, changed) = this.ExecuteDeferredCore(() =>
         {
             if (this._deathOwned)
             {
@@ -329,9 +329,6 @@ internal sealed class PlayerVitals
             this._attributes[currentAttribute] = maximum;
         }
     }
-
-    private (T Result, IReadOnlyList<IAttribute> Changes) ExecuteDeferredWithResult<T>(Func<T> action)
-        => this.ExecuteDeferredCore(action);
 
     private IReadOnlyList<IAttribute> ExecuteDeferred(Action action)
         => this.ExecuteDeferredCore(action);

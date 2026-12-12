@@ -457,6 +457,7 @@ public class PlayerVitalsTests
         Assert.That(player.Attributes[Stats.CurrentMana], Is.EqualTo(Math.Max(0, maximumMana - 20)));
     }
 
+    /// <summary>
     /// A conditional revive starts the next life only while the current one is still alive; a lethal
     /// hit which already owns the life is not erased.
     /// </summary>

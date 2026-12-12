@@ -47,7 +47,7 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     private LifeToken? _currentLife;
     private CancellationTokenSource? _respawnCts;
     private bool _isForcedPlacementInProgress;
-    private (IAttacker? Killer, DeathInformation? Death)? _pendingMapChangeDeath;
+    private PendingDeath? _pendingMapChangeDeath;
     private ExitGate? _requestedRespawnGate;
 
     /// <summary>
@@ -461,7 +461,7 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     /// <returns>A <see cref="ValueTask"/> representing the asynchronous operation.</returns>
     public async ValueTask CompleteMapChangeDeathAsync(PlayerMapTransitions mapTransitions)
     {
-        (IAttacker? Killer, DeathInformation? Death)? pendingDeath;
+        PendingDeath? pendingDeath;
         LifeToken? unclaimedLife;
         using (await this._player.PlayerState.LockAsync().ConfigureAwait(false))
         {
@@ -526,12 +526,7 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     /// <returns><c>true</c> if the life is still claimed; otherwise, <c>false</c>.</returns>
     internal bool IsLifeStillClaimed(LifeToken life)
     {
-        if (life.CancellationToken.IsCancellationRequested
-            || this._player.IsDisposed
-            || this._player.IsDisposing
-            || this._player.SelectedCharacter is null
-            || !this._player.Vitals.IsDeathOwned
-            || this._player.PlayerState.CurrentState.IsDisconnectedOrFinished())
+        if (life.CancellationToken.IsCancellationRequested || !this.IsPlayerActive() || !this._player.Vitals.IsDeathOwned)
         {
             return false;
         }
@@ -553,11 +548,7 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     /// <returns><c>true</c> if the continuation may proceed; otherwise, <c>false</c>.</returns>
     internal bool IsPlacementContinuationValid(LifeToken life)
     {
-        if (life.CancellationToken.IsCancellationRequested
-            || this._player.IsDisposed
-            || this._player.IsDisposing
-            || this._player.SelectedCharacter is null
-            || this._player.PlayerState.CurrentState.IsDisconnectedOrFinished())
+        if (life.CancellationToken.IsCancellationRequested || !this.IsPlayerActive())
         {
             return false;
         }
@@ -789,13 +780,13 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     }
 
     private bool IsPlayerEligibleForRespawn()
-    {
-        return !this._player.IsDisposed
+        => this.IsPlayerActive() && this._player.Vitals.IsDeathOwned;
+
+    private bool IsPlayerActive()
+        => !this._player.IsDisposed
             && !this._player.IsDisposing
             && this._player.SelectedCharacter is not null
-            && this._player.Vitals.IsDeathOwned
             && !this._player.PlayerState.CurrentState.IsDisconnectedOrFinished();
-    }
 
     private bool IsRespawnCompleted()
     {
@@ -831,7 +822,7 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
     {
         lock (this._syncRoot)
         {
-            this._pendingMapChangeDeath = (killer, this._player.LastDeath);
+            this._pendingMapChangeDeath = new PendingDeath(killer, this._player.LastDeath);
             if (this._currentLife is null)
             {
                 this._state = LifeState.DeathPending;
@@ -920,6 +911,13 @@ internal sealed class RespawnCoordinator : IAsyncDisposable
             this._player.LastGuildRequester = null;
         }
     }
+
+    /// <summary>
+    /// A death which was recorded while the player was changing map, waiting for the client to arrive.
+    /// </summary>
+    /// <param name="Killer">The killer, if any.</param>
+    /// <param name="Death">The death information of the hit which owned the life.</param>
+    private readonly record struct PendingDeath(IAttacker? Killer, DeathInformation? Death);
 
     /// <summary>
     /// The result of claiming a death for a respawn attempt.
