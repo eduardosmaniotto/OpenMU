@@ -154,7 +154,8 @@ internal sealed class PlayerMapTransitions
             return;
         }
 
-        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap).ConfigureAwait(false))
+        // A warp is no forced placement, so no other placement can take over while it runs.
+        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap, null).ConfigureAwait(false))
         {
             return;
         }
@@ -320,20 +321,20 @@ internal sealed class PlayerMapTransitions
         }
 
         var attributes = player.Attributes;
-        bool IsActivePlacement() => !player.IsDisposed
+        bool IsPlacementStillActive() => !player.IsDisposed
             && !player.IsDisposing
             && ReferenceEquals(player.SelectedCharacter, character)
             && ReferenceEquals(player.Attributes, attributes)
             && (plan.IsCurrent?.Invoke() ?? true);
 
-        var placementPlan = plan.WithCurrent(IsActivePlacement);
+        var placementPlan = plan.WithCurrent(IsPlacementStillActive);
 
         if (!await player.PrepareForForcedPlacementAsync(placementPlan).ConfigureAwait(false))
         {
             return false;
         }
 
-        if (!IsActivePlacement() || player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap)
+        if (!IsPlacementStillActive() || player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap)
         {
             return false;
         }
@@ -341,14 +342,14 @@ internal sealed class PlayerMapTransitions
         if (plan.PublishPreparedAttributes is not null)
         {
             await plan.PublishPreparedAttributes().ConfigureAwait(false);
-            if (!IsActivePlacement())
+            if (!IsPlacementStillActive())
             {
                 return false;
             }
         }
 
         var isRespawnOnSameMap = object.Equals(player.CurrentMap?.Definition, gate.Map);
-        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap).ConfigureAwait(false) || !IsActivePlacement())
+        if (!await this.TryRemoveFromCurrentMapAsync(isRespawnOnSameMap, IsPlacementStillActive).ConfigureAwait(false) || !IsPlacementStillActive())
         {
             return false;
         }
@@ -356,7 +357,7 @@ internal sealed class PlayerMapTransitions
         character.ThrowNotInitializedProperty(character.CurrentMap is null, nameof(character.CurrentMap));
         using (await player.PlayerState.LockAsync().ConfigureAwait(false))
         {
-            if (player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap || !IsActivePlacement())
+            if (player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap || !IsPlacementStillActive())
             {
                 return false;
             }
@@ -492,7 +493,20 @@ internal sealed class PlayerMapTransitions
         await this.WarpToAsync(homeGate).ConfigureAwait(false);
     }
 
-    private async ValueTask<bool> TryRemoveFromCurrentMapAsync(bool willRespawnOnSameMap)
+    /// <summary>
+    /// Takes the player off its current map and resets the state which the placement that follows needs.
+    /// </summary>
+    /// <param name="willRespawnOnSameMap">
+    /// <c>true</c> to keep the player registered on its map for a respawn on it; otherwise, <c>false</c> to
+    /// remove it from the map.
+    /// </param>
+    /// <param name="isPlacementStillActive">
+    /// A check which tells whether the placement that called this method may still continue. A respawn has to
+    /// pass it, because a map callback can reselect the player and start a new life while it is removed.
+    /// <c>null</c> for a plain map warp, which no other placement can take over.
+    /// </param>
+    /// <returns><c>true</c> if the player was taken off the map and the caller may continue; otherwise, <c>false</c>.</returns>
+    private async ValueTask<bool> TryRemoveFromCurrentMapAsync(bool willRespawnOnSameMap, Func<bool>? isPlacementStillActive)
     {
         var player = this._player;
         var currentMap = player.CurrentMap;
@@ -510,13 +524,41 @@ internal sealed class PlayerMapTransitions
             await currentMap.RemoveAsync(player).ConfigureAwait(false);
         }
 
-        player.IsAlive = false;
-        player.IsTeleporting = false;
-        await this._movement.StopWalkingAsync().ConfigureAwait(false);
-        await player.ClearObservingObjectsListAsync().ConfigureAwait(false);
-        await this._summon.RemoveFromMapAsync(currentMap).ConfigureAwait(false);
+        if (isPlacementStillActive is null)
+        {
+            player.IsAlive = false;
+            player.IsTeleporting = false;
+        }
+        else
+        {
+            // A map callback can reselect this same player and start a new life. Only the life which still
+            // changes map may be marked as off-map, and the state lock keeps that in step with a reselection.
+            using (await player.PlayerState.LockAsync().ConfigureAwait(false))
+            {
+                if (player.PlayerState.CurrentState != GameLogic.PlayerState.ChangingMap || !isPlacementStillActive())
+                {
+                    return false;
+                }
 
-        return true;
+                player.IsAlive = false;
+                player.IsTeleporting = false;
+            }
+        }
+
+        await this._movement.StopWalkingAsync().ConfigureAwait(false);
+        if (isPlacementStillActive?.Invoke() is false)
+        {
+            return false;
+        }
+
+        await player.ClearObservingObjectsListAsync().ConfigureAwait(false);
+        if (isPlacementStillActive?.Invoke() is false)
+        {
+            return false;
+        }
+
+        await this._summon.RemoveFromMapAsync(currentMap).ConfigureAwait(false);
+        return isPlacementStillActive?.Invoke() ?? true;
     }
 
     /// <summary>

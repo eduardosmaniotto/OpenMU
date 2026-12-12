@@ -4,6 +4,7 @@
 
 namespace MUnique.OpenMU.Tests;
 
+using System.Threading;
 using Moq;
 using MUnique.OpenMU.DataModel.Configuration;
 using MUnique.OpenMU.DataModel.Configuration.ItemCrafting;
@@ -11,8 +12,10 @@ using MUnique.OpenMU.DataModel.Entities;
 using MUnique.OpenMU.GameLogic;
 using MUnique.OpenMU.GameLogic.NPC;
 using MUnique.OpenMU.GameLogic.PlayerActions;
+using MUnique.OpenMU.GameLogic.PlayerActions.Character;
 using MUnique.OpenMU.GameLogic.PlayerActions.Party;
 using MUnique.OpenMU.GameLogic.PlayerActions.Trade;
+using MUnique.OpenMU.GameLogic.Views.Login;
 using MUnique.OpenMU.GameLogic.Views.NPC;
 using MUnique.OpenMU.GameLogic.Views.Trade;
 using MUnique.OpenMU.GameLogic.Views.World;
@@ -404,6 +407,64 @@ public class RespawnCoordinatorTests
             Assert.That(player.PlayerState.CurrentState, Is.EqualTo(PlayerState.Dead));
             Assert.That(player.IsAlive, Is.False);
             Assert.That(player.CurrentLifeState, Is.EqualTo(LifeState.Dead));
+        });
+    }
+
+    /// <summary>
+    /// Verifies that a forced placement which is superseded by a logout and character reselection
+    /// during the map removal leaves the new life on its map and alive.
+    /// </summary>
+    [Test]
+    public async ValueTask ReselectionDuringMapRemovalKeepsNewLifeAliveAsync()
+    {
+        var player = await PlayerTestHelper.CreatePlayerAsync().ConfigureAwait(false);
+        var character = player.SelectedCharacter!;
+        character.Name = "Placement";
+        Mock.Get(player.Account!).Setup(a => a.Characters).Returns(new List<Character> { character });
+
+        var source = player.CurrentMap!;
+        var destinationDefinition = new Mock<GameMapDefinition>();
+        destinationDefinition.SetupAllProperties();
+        destinationDefinition.Setup(m => m.DropItemGroups).Returns(source.Definition.DropItemGroups);
+        destinationDefinition.Setup(m => m.MonsterSpawns).Returns(source.Definition.MonsterSpawns);
+        destinationDefinition.Setup(m => m.ExitGates).Returns(new List<ExitGate>());
+        destinationDefinition.Object.Number = 1;
+        destinationDefinition.Object.TerrainData = source.Definition.TerrainData;
+        player.GameContext.Configuration.Maps.Add(destinationDefinition.Object);
+        var gate = new ExitGate { Map = destinationDefinition.Object, X1 = 1, X2 = 1, Y1 = 1, Y2 = 1, IsSpawnGate = true };
+        destinationDefinition.Object.ExitGates.Add(gate);
+
+        var paused = 0;
+        var removalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueRemoval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.ObjectRemoved += async args =>
+        {
+            if (ReferenceEquals(args.Object, player) && Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                removalStarted.TrySetResult();
+                await continueRemoval.Task.ConfigureAwait(false);
+            }
+        };
+
+        var placement = Task.Run(async () => await player.RespawnAtAsync(gate).ConfigureAwait(false));
+        await removalStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        var previousAttributes = player.Attributes;
+        await new LogoutAction().LogoutAsync(player, LogoutType.BackToCharacterSelection).ConfigureAwait(false);
+        await new RequestCharacterListAction().RequestCharacterListAsync(player).ConfigureAwait(false);
+        await new SelectCharacterAction().SelectCharacterAsync(player, character.Name).ConfigureAwait(false);
+        Assert.That(player.Attributes, Is.Not.SameAs(previousAttributes), "The reselection has to start a new life.");
+
+        continueRemoval.TrySetResult();
+        var placed = await placement.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(placed, Is.False);
+            Assert.That(player.IsAlive, Is.True);
+            Assert.That(player.PlayerState.CurrentState, Is.EqualTo(PlayerState.EnteredWorld));
+            Assert.That(player.SelectedCharacter, Is.SameAs(character));
+            Assert.That(player.CurrentMap, Is.SameAs(source));
         });
     }
 
